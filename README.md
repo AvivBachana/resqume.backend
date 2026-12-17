@@ -1,168 +1,64 @@
-# ResQme Backend, Simple Runtime Package
+# ResQme – Backend (Rule-based DSS + FastAPI)
 
-This package is intentionally flat and minimal. It contains only the files needed to run the working backend logic and connect it to a frontend.
+**A deterministic decision support engine that identifies a medical emergency from a free-text Hebrew description and returns structured first-aid guidance. When confidence is low, it returns a clarifying question instead of a diagnosis.**
 
-## File map
+ResQme is an Industrial Engineering & Management capstone project at Afeka College of Engineering (2025–26).
 
-```text
-main.py                    FastAPI server for the frontend
-dss_adapter.py             Converts DSS output to frontend-ready JSON
-stt_adapter.py             Runs STT and cleans the transcript
-schemas.py                 API request and response models
+- **Live prototype:** https://resqmefront.netlify.app/
+- **Frontend:** https://github.com/AvivBachana/ResqMeFront
 
-dss_engine.py              DSS decision engine
-excel_dss_loader.py        Loads rules, phrases, tests, and guidelines from dss.xlsx
-flutterflow_formatter.py   Optional formatter from the older FlutterFlow flow
-whisper_hebrew.py          Hebrew Whisper STT wrapper
-text_cleaning_hebrew.py    Hebrew transcript cleaning
+## How the engine decides
 
-dss.xlsx                   Required DSS knowledge base
-sample_audio_01.mp3        Sample audio for STT testing
-
-test_dss.py                Tests the DSS using test cases inside dss.xlsx
-test_text_flow.py          Tests direct text input through the backend adapter
-test_stt.py                Tests STT only
-test_stt_to_dss.py         Tests STT then DSS
+```
+Hebrew text → normalize → detect phrases (exact / fuzzy / phonetic, with negation handling)
+            → score 6 conditions with weighted rules → decide or ask a clarifying question
 ```
 
-## What matters for integration
+- **Normalize:** remove diacritics, unify final letters, strip punctuation.
+- **Detect phrases:** match against a 1,034-entry dictionary with `rapidfuzz` (similarity thresholds 82, or 90 for short phrases) plus a Hebrew phonetic match (threshold 88). A symptom that is explicitly negated is not counted.
+- **Score:** each condition gets a weighted sum over 39 decision rules.
+- **Decide:** confidence is *uncertain* if the best score is below 3, *low* if the margin to the runner-up is below 1, *high* if the score is at least 7 and the margin at least 2. Uncertain or low confidence triggers the clarification layer.
 
-The frontend must not read `dss.xlsx` directly.
+**Why rules and not a learned model?** In a weighted comparison (safety & explainability 35%, independence from labeled data 30%, simplicity 20%, development time 15%), the rule-based engine scored 4.70 vs. 2.45 (hybrid) and 1.65 (learned model). Every output can be traced back to a rule.
 
-The frontend should call the API in `main.py`.
+## Knowledge base
 
-Runtime flow:
+`dss.xlsx` is the source of truth: dictionary, parameters, rules, scoring, instructions (including a "what not to do" action per condition) and test cases. Six conditions: G01 cardiac arrest, G02 heart attack, G03 stroke, G04 choking, G05 massive bleeding, G06 epileptic seizure.
 
-```text
-Frontend text/audio input
-↓
-main.py
-↓
-dss_adapter.py or stt_adapter.py
-↓
-dss_engine.py
-↓
-excel_dss_loader.py
-↓
-dss.xlsx
-↓
-JSON response to frontend
-```
+## API
 
-## Install
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET | `/health` | Health check |
+| POST | `/analyze-text` | `{"text": "..."}` → condition, urgency, confidence, instructions, warnings, clarification |
+| POST | `/clarify` | Re-analyze with the answer to a clarifying question |
+| POST | `/analyze-audio` | Hebrew speech-to-text, then the same pipeline (optional, see below) |
+
+## Results
+
+| Suite | Tests | Passed | Pass rate |
+| --- | --- | --- | --- |
+| Regression | 153 | 153 | 100.0% |
+| Challenge benchmark | 100 | 78 | 78.0% |
+| Combined | 253 | 231 | 91.3% |
+
+Average response time 0.11 s (max 0.21 s). The main weakness found is vocabulary coverage for unusual phrasing, plus one confident misclassification (a stroke description classified as cardiac arrest), which defines the next hardening step. This is engineering validation, not clinical validation.
+
+## Run locally
 
 ```bash
-python3 -m venv .venv
-source .venv/bin/activate
 pip install -r requirements.txt
+uvicorn main:app --host 0.0.0.0 --port 8000
 ```
 
-## Run API
+Voice input is optional and was kept out of the formal validation. To enable `/analyze-audio`:
 
 ```bash
-uvicorn main:app --reload
+pip install -r requirements-audio.txt
 ```
 
-Open:
+## Team
 
-```text
-http://127.0.0.1:8000/docs
-```
+Aviv Bachana and Liel Mashkovitch, supervised by Dr. Adi Fux.
 
-## Test text analysis
-
-```bash
-python test_text_flow.py
-```
-
-Expected examples:
-
-```text
-G01 | דום לב
-G02 | התקף לב
-G03 | שבץ מוחי
-```
-
-## Test DSS from Excel
-
-```bash
-python test_dss.py
-```
-
-Expected result:
-
-```text
-Passed: 15/15
-```
-
-## Test STT only
-
-```bash
-python test_stt.py --audio sample_audio_01.mp3
-```
-
-STT requires `faster-whisper`. The first run may download the Whisper model.
-
-## Test STT then DSS
-
-```bash
-python test_stt_to_dss.py --audio sample_audio_01.mp3
-```
-
-## API endpoints
-
-### Health
-
-```http
-GET /health
-```
-
-### Text analysis
-
-```http
-POST /analyze-text
-```
-
-Body:
-
-```json
-{
-  "text": "הוא לא מגיב ולא נושם"
-}
-```
-
-### Audio analysis
-
-```http
-POST /analyze-audio
-```
-
-Form-data:
-
-```text
-file=<audio file>
-```
-
-## Response shape
-
-```json
-{
-  "input_type": "text",
-  "transcript": "הוא לא מגיב ולא נושם",
-  "case_id": "G01",
-  "condition": "דום לב",
-  "urgency": "critical",
-  "confidence": 0.9,
-  "status": "classified",
-  "needs_clarification": false,
-  "clarifying_question": null,
-  "instructions": [],
-  "warnings": [],
-  "matched_symptoms": [],
-  "alternative_conditions": []
-}
-```
-
-## Important technical note
-
-`dss.xlsx` is required at runtime, but it is not the engine by itself. It is the knowledge base. The actual engine is `dss_engine.py` plus `excel_dss_loader.py`.
+> ResQme is an academic prototype and has not been clinically validated. In a real emergency in Israel, call MDA at 101.

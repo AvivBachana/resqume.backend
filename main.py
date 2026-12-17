@@ -9,7 +9,6 @@ from fastapi.middleware.cors import CORSMiddleware
 from clarification import augment_text_with_answer
 from dss_adapter import analyze_emergency_text
 from schemas import AnalyzeResponse, AnalyzeTextRequest, ClarifyRequest
-from stt_adapter import transcribe_audio
 import logging
 
 app = FastAPI(title="ResQme Backend API", version="0.1.0")
@@ -75,6 +74,8 @@ async def analyze_audio(file: UploadFile = File(...)) -> AnalyzeResponse:
             temp_file.write(await file.read())
 
         logger.info("Incoming POST /analyze-audio file: %s", file.filename)
+        # Imported lazily so the text path runs without the optional voice dependencies.
+        from stt_adapter import transcribe_audio
         stt_result = transcribe_audio(temp_path)
         transcript = stt_result["cleaned_text"]
 
